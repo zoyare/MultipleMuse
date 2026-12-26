@@ -1,0 +1,34 @@
+[package]
+name = "multiple-muse"
+version = "0.12.2"
+edition = "2021"
+description = "MultipleMuse - Windows desktop multi-account manager for Muse"
+license = "MIT"
+
+[lib]
+name = "multiple_muse_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "unstable"] }
+tauri-plugin-single-instance = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "socks"] }
+# reqwest needs a Tokio runtime present at call time (Tauri's async
+# runtime provides it); declare the runtime features explicitly so the
+# requirement does not silently depend on feature unification via tauri.
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+
+# Stage 7: smaller, faster-starting release binary (build takes longer).
+[profile.release]
+lto = true
+codegen-units = 1
+strip = "symbols"
+opt-level = 3
