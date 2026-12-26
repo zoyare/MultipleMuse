@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>MultipleMuse</title>
+    <link rel="preconnect" href="https://muse.ai" />
+    <link rel="preconnect" href="https://auth.muse.ai" />
+    <link rel="dns-prefetch" href="https://muse.ai" />
+    <link rel="dns-prefetch" href="https://auth.muse.ai" />
+    <script>
+      // v0.12.1: paint the boot skeleton in the app's resolved theme
+      // (mirrored to localStorage by App) from the very first frame,
+      // so startup never flips light<->dark. Falls back to the OS
+      // preference on first launch.
+      try {
+        var mmTheme = localStorage.getItem("mm-resolved-theme");
+        if (mmTheme !== "dark" && mmTheme !== "light") {
+          mmTheme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+        }
+        document.documentElement.dataset.theme = mmTheme;
+        document.documentElement.style.background = mmTheme === "dark" ? "#10121a" : "#f4f5fa";
+        document.documentElement.style.colorScheme = mmTheme;
+      } catch (e) {}
+    </script>
+    <style>
+      html,body{margin:0;height:100%;background:#f4f5fa;color:#171a26;font-family:system-ui,"Microsoft YaHei",sans-serif}
+      html[data-theme="dark"],html[data-theme="dark"] body{background:#10121a;color:#eef0f8}
+      @media (prefers-color-scheme:dark){html:not([data-theme]),html:not([data-theme]) body{background:#10121a;color:#eef0f8}}
+      .boot{height:100%;box-sizing:border-box;display:flex;flex-direction:column;gap:14px;padding:18px 22px}
+      .boot .row{display:flex;gap:14px}
+      .boot .sk{border-radius:14px;background:linear-gradient(100deg,rgba(124,92,255,.10) 40%,rgba(124,92,255,.22) 50%,rgba(124,92,255,.10) 60%);background-size:200% 100%;animation:mm-shimmer 1.2s linear infinite}
+      @keyframes mm-shimmer{to{background-position:-200% 0}}
+      @media (prefers-reduced-motion:reduce){.boot .sk{animation:none}}
+    </style>
+  </head>
+  <body>
+    <div id="root"><div class="boot" aria-label="MultipleMuse loading">
+      <div class="sk" style="height:56px;flex:none"></div>
+      <div class="row" style="flex:1">
+        <div class="sk" style="width:300px"></div>
+        <div class="sk" style="flex:1"></div>
+      </div>
+    </div></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
