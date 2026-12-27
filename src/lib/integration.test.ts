@@ -34,7 +34,7 @@ import { api, type AccountInput } from "./api";
 
 const defaultSettings = (): Settings => ({
   theme: "light", language: "zh", closeToTray: true, quotaAutoRead: true,
-  skills: [], groups: [], lowQuotaThreshold: 20, lowQuotaNotify: true,
+  skills: [], groups: [], lowQuotaThreshold: 20, lowQuotaNotify: true, newMessageNotify: true, newMessageSound: false,
   externalBrowser: "edge", autostart: false, floatingWindow: false, floatingCollapsed: false, floatingX: null, floatingY: null,
   updateCheck: false, updateRepo: "", floatingOpacity: 1, restoreSession: true, shortcuts: { switchModifier: "ctrl", previous: "ctrl+`", palette: "ctrl+k", floating: "ctrl+shift+m" }, quotaRefreshEnabled: true, quotaRefreshMinutes: 60, downloadDir: "",
 });
