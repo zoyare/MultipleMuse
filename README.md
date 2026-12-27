@@ -5,7 +5,7 @@ Windows 桌面 Muse 多账号管理工具：一个窗口管理多个 Muse 账号
 每个账号使用独立的 WebView2 profile，登录态完全隔离、互不串号；
 账号也可以弹出为独立窗口，或用外部 Edge/Chrome 的独立 profile 打开。
 
-当前版本 **v0.12.2**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 **v0.12.3**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 **English summary:** MultipleMuse is a Windows desktop manager for multiple Muse accounts. Switch accounts from the left rail in a single window, each with its own isolated WebView2 profile and login session. It inherits the Windows system proxy/TUN by default, shows weekly quota in the sidebar and dashboard, saves chat-attachment downloads locally, and supports GitHub Skill import and MCP config management. Accounts are added and signed in by the user — none are preset or hardcoded. MIT licensed.
 
@@ -48,7 +48,10 @@ Windows 桌面 Muse 多账号管理工具：一个窗口管理多个 Muse 账号
   拖动、调透明度。
 - **快捷键**：Ctrl+1~9 切账号、Ctrl+` 回到上一个、Ctrl+K 命令面板、
   Ctrl+Shift+M 悬浮窗；可在设置里自定义。
-- **其他**：命令面板、未读红点、窗口位置记忆、重启恢复上次打开的账号、
+- **新消息提醒**（v0.12.3）：后台账号有新消息时发系统通知并在
+  主界面横幅提示，点击通知打开对应账号；只显示账号名与未读数，
+  不读消息内容（设置可关，提示音默认关）。
+- **其他**：命令面板、未读徽章、窗口位置记忆、重启恢复上次打开的账号、
   浅色/深色/跟随系统主题、中文+英文界面、开机自启（默认关）、
   系统托盘、单实例、连通性诊断、更新检查（手动下载安装）。
 
@@ -113,9 +116,24 @@ Windows 桌面 Muse 多账号管理工具：一个窗口管理多个 Muse 账号
   | Ctrl+` | 回到上一个账号 |
   | Ctrl+K | 命令面板（搜账号与动作） |
   | Ctrl+Shift+M | 显示/隐藏悬浮窗 |
+  | Ctrl+R / F5 | 刷新当前账号页（仅主窗口/账号页内生效） |
 
   快捷键为系统级注册，在其他软件里按也会触发切账号；
   与其他软件冲突时主窗口顶部会有提示，可在设置里改键。
+- **页面出错自动重试**（v0.12.3）：账号页变成 muse.ai 的
+  「出错了」错误页时，程序会自动退避重载（3 秒 / 8 秒 / 20 秒，
+  最多 3 次），主界面顶部横幅显示重试进度；仍未恢复会停在
+  错误页并提示，可点横幅或仪表盘卡片的「刷新页面」手动重载
+  （登录保留）。检测只看页面形态（短文本+无输入框），
+  聊天里说「出错了」不会误触发。
+- **新消息提醒**（v0.12.3）：某个后台账号的未读数增加时，
+  Windows 系统通知（「<账号名> 有新消息」，多条时带数量）+
+  主界面横幅（查看/忽略）+ 侧边栏/仪表盘/悬浮窗未读徽章；
+  点击系统通知会聚焦主窗口并切到该账号。正在看的账号不提醒，
+  同一账号 30 秒内只提醒一次。设置里可关闭提醒、开启提示音
+  （默认关）。检测依赖 muse.ai 页面标题计数/未读标记，
+  页面不显示标记时不会提醒；只用账号名与未读数，
+  不读取、存储或显示消息内容。
 - **托盘与关闭**：关闭主窗口默认最小化到系统托盘（设置可改），
   托盘菜单可打开主窗口、快捷打开账号、退出；程序单实例运行，
   重复启动会聚焦已有窗口。重启后默认恢复上次打开的账号集合（设置可关）。
@@ -236,6 +254,14 @@ Windows 桌面 Muse 多账号管理工具：一个窗口管理多个 Muse 账号
 - **更新版本要重新登录吗**：不用。账号与登录态在
   `%APPDATA%/MultipleMuse`，覆盖安装或换绿色版都不影响；
   不要删除该目录。
+- **账号页显示「出错了」**：v0.12.3 起会自动重试 3 次；
+  仍未恢复多半是网络/代理波动，确认系统代理/TUN 正常后
+  点横幅「刷新页面」或按 Ctrl+R / F5。频繁出现请记录
+  发生时间与当时网络状态贴 Issue。
+- **下载正式版后还是自己的账号**：账号与登录态在本机
+  应用数据目录，安装包不带任何账号；别人首次安装是空列表。
+  想回到空列表：设置 → 危险区 → 清除全部数据
+  （删全部账号记录与登录环境，不可恢复）。
 - **SmartScreen 拦截安装包**：安装包未签名，点「更多信息 → 仍要运行」；
   可用 SHA256SUMS.txt 核对文件完整性。
 
@@ -269,7 +295,8 @@ GitHub Actions（`.github/workflows/build-windows.yml`）在 push main、
   （无 Muse 凭据；自设带密码的每账号代理时该密码明文在此文件，
   备份导出会剥离）。
 - 配额读取只提取页面可见的百分比与重置时间，不存聊天原文，
-  不读消息内容；未读红点只看标题计数类信号。
+  不读消息内容；未读徽章与新消息提醒只看标题计数/未读标记信号，
+  提醒只含账号名与未读数。
 - 不上传任何用户数据，无遥测；除 muse.ai 本身与用户主动触发的
   GitHub Skill/MCP 导入、更新检查外，程序不发起网络请求。
 - 导入的 Skill/MCP 内容从不执行；MCP 密钥不进聊天、复制与备份。
