@@ -67,6 +67,10 @@ export interface Settings {
   quotaRefreshMinutes: number;
   /** Download directory (stage 9); "" = system Downloads folder. */
   downloadDir: string;
+  /** New-message reminders for background accounts (v0.12.3). Default on. */
+  newMessageNotify: boolean;
+  /** Reminder sound in the main window (v0.12.3). Default off. */
+  newMessageSound: boolean;
 }
 export interface DownloadRecord {
   id: string;
@@ -126,6 +130,12 @@ export interface McpConfig {
   createdAt: number;
   updatedAt: number;
 }
+export interface PageErrorInfo {
+  /** "retrying" = auto-reload scheduled/performed; "failed" = retries exhausted. */
+  status: "retrying" | "failed";
+  attempt: number;
+  updatedAt: number;
+}
 export interface AppState {
   /** Monotonic state revision (v0.12 backend contract); responses
    * with a lower revision than already applied are stale and dropped.
@@ -154,6 +164,10 @@ export interface AppState {
   /** GitHub-imported skills (v0.11.0), shared by all accounts. */
   importedSkills: ImportedSkill[];
   mcpConfigs: McpConfig[];
+  /** Accounts on muse.ai's error page (v0.12.3). Optional for old payloads. */
+  pageErrors?: Record<string, PageErrorInfo>;
+  /** Unread count per account (v0.12.3; badge-only signal = 1). */
+  unreadCounts?: Record<string, number>;
 }
 /** Result of the backend update check (P2-4). Never auto-installs. */
 export interface UpdateStatus {
