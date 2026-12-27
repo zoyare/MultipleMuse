@@ -22,6 +22,7 @@ export interface OverlayFlags {
   skillFill: boolean;
   commandPalette: boolean;
   skillImport?: boolean;
+  clearAllData?: boolean;
 }
 
 export function anyOverlayOpen(flags: OverlayFlags): boolean {
@@ -32,7 +33,8 @@ export function anyOverlayOpen(flags: OverlayFlags): boolean {
     flags.manualQuota ||
     flags.skillFill ||
     flags.commandPalette ||
-    !!flags.skillImport
+    !!flags.skillImport ||
+    !!flags.clearAllData
   );
 }
 
