@@ -73,6 +73,10 @@ export const api = {
   closeAll: () => invoke<AppState>("close_all"),
   refreshQuotaAll: () => invoke<AppState>("refresh_quota_all"),
   clearAutoQuotas: () => invoke<AppState>("clear_auto_quotas"),
+  // v0.12.3: reload one account page in place (login kept);
+  // clear-all-data danger zone (double-confirmed in UI).
+  reloadAccount: (id: string) => invoke<AppState>("reload_account", { id }),
+  clearAllData: () => invoke<AppState>("clear_all_data"),
   openDownloadFolder: (path: string) => invoke<void>("open_download_folder", { path }),
   // Stage 10: single-window embedded account pane
   openAccountPopout: (id: string) => invoke<AppState>("open_account_popout", { id }),
