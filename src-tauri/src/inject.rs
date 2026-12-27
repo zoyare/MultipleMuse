@@ -8,7 +8,12 @@
 //!    script makes no network requests of its own at all;
 //! 3. watches for unread markers — page-title count/bullet and badge
 //!    elements' aria-labels — never chat content;
-//! 4. v0.12.2: intercepts chat-attachment downloads that never raise
+//! 4. v0.12.3: conservatively detects muse.ai's own error page
+//!    (「出错了」 with no chat UI) and reports MMERROR so the host
+//!    can auto-retry with backoff; reports MMPAGEOK once a normal
+//!    page renders. Ctrl+R / F5 in the account page asks the host
+//!    to reload that account (MMKEY:reload);
+//! 5. v0.12.2: intercepts chat-attachment downloads that never raise
 //!    a native download event (blob:/data: `a[download]` clicks and
 //!    showSaveFilePicker) and hands the bytes to the host in base64
 //!    chunks for saving into the download directory. Only files the
@@ -31,7 +36,7 @@ use crate::store::Shortcuts;
 /// Single source for the injected-script version marker. The host
 /// probe (`probe_expr`) and the script's own guard both use this
 /// constant, so detection can never drift from definition.
-pub const INJECT_VERSION: &str = "0.12.2";
+pub const INJECT_VERSION: &str = "0.12.3";
 
 /// Host probe: returns the installed script version or 'missing'.
 pub fn probe_expr() -> String {
@@ -119,7 +124,8 @@ else mmWaitReady();}}catch(e){{}}
 function mods(e,spec){{var p=spec.split('+');return p.indexOf('ctrl')>=0===!!e.ctrlKey&&p.indexOf('alt')>=0===!!e.altKey&&p.indexOf('shift')>=0===!!e.shiftKey&&p.indexOf('meta')>=0===!!e.metaKey;}}
 function keyOf(spec){{var p=spec.split('+');return p[p.length-1];}}
 mmKeyH=function(e){{var k=(e.key||'').toLowerCase();
-if(mods(e,SW)&&k>='1'&&k<='9'){{e.preventDefault();signal('MMKEY:'+k);}}
+if(k==='f5'||((e.ctrlKey||e.metaKey)&&!e.altKey&&k==='r')){{e.preventDefault();signal('MMKEY:reload');}}
+else if(mods(e,SW)&&k>='1'&&k<='9'){{e.preventDefault();signal('MMKEY:'+k);}}
 else if(mods(e,PREV)&&k===keyOf(PREV)){{e.preventDefault();signal('MMKEY:prev');}}
 else if(mods(e,PAL)&&k===keyOf(PAL)){{e.preventDefault();signal('MMKEY:palette');}}}};document.addEventListener('keydown',mmKeyH,true);
 // --- Quota scan (visible DOM only) ---
@@ -238,12 +244,34 @@ var lastPath=location.pathname;
 mmTimers.push(setInterval(function(){{if(location.pathname!==lastPath){{lastPath=location.pathname;
 setTimeout(function(){{scan(false,false);}},1200);}}}},2000));}}catch(e){{}}
 {dlscript}
+
+// --- Error-page detection (v0.12.3) ---
+// Conservative shape check, mirrored in src/lib/pageError.ts:
+// error page = short text (<=200) with an error phrase, tiny DOM
+// (<=60 elements), and NO composer/input. A chat merely saying
+// the phrase always has a composer + long text, so it can never
+// trigger. Only page state is judged; nothing is stored.
+var mmErrSent=false,mmOkSent=false;
+function mmPageKind(){{try{{
+var b=document.body;if(!b)return 'unknown';
+if(b.querySelector('textarea,[contenteditable="true"],input'))return 'ok';
+var els=b.querySelectorAll('*').length;
+var tx=(b.textContent||'').replace(/\s+/g,' ').trim();
+if(tx.length>0&&tx.length<=200&&els<=60&&/出错了|something went wrong|an error occurred/i.test(tx))return 'error';
+if(els>60||tx.length>200)return 'ok';
+return 'unknown';}}catch(e){{return 'unknown';}}}}
+function mmErrorCheck(){{var kind=mmPageKind();
+if(kind==='error'&&!mmErrSent){{mmErrSent=true;signal('MMERROR');}}
+else if(kind==='ok'&&!mmOkSent){{mmOkSent=true;signal('MMPAGEOK');}}}}
+mmTimers.push(setInterval(mmErrorCheck,2000));
+setTimeout(mmErrorCheck,1500);setTimeout(mmErrorCheck,4000);
 var lastUnread=null;
-function unreadCheck(){{try{{if(document.hidden)return;var title=document.title||'';
-var found=/^\(\d+\)/.test(title)||title.indexOf('●')===0||title.indexOf('•')===0;
-if(!found){{var els=document.querySelectorAll('[aria-label*="unread" i],[aria-label*="未读"],[data-unread="true"],[class*="unread-badge" i]');
-found=els.length>0;}}
-if(found!==lastUnread){{lastUnread=found;signal('MMUNREAD:'+(found?'1':'0'));}}}}catch(e){{}}}}
+function unreadCheck(){{try{{var title=document.title||'';
+var m=/^\((\d+)\)/.exec(title);var count=m?parseInt(m[1],10):0;
+if(!count&&(title.indexOf('●')===0||title.indexOf('•')===0))count=1;
+if(!count){{var els=document.querySelectorAll('[aria-label*="unread" i],[aria-label*="未读"],[data-unread="true"],[class*="unread-badge" i]');
+if(els.length>0)count=1;}}
+if(count!==lastUnread){{lastUnread=count;signal('MMUNREAD:'+count);}}}}catch(e){{}}}}
 mmTimers.push(setInterval(unreadCheck,5000));setTimeout(unreadCheck,3000);
 // Host pushes live settings changes into already-open windows.
 window.__mmApplyConfig=function(cfg){{try{{if(!cfg)return;
@@ -459,6 +487,11 @@ mod tests {
         assert!(!s.contains("paddingTop"), "不得给页面加顶部 padding");
         assert!(!s.contains("__mmSetQuota"), "不得有工具条配额同步");
         assert!(s.contains("MMUNREAD:"));
+        // v0.12.3: unread signal carries the title count, and the
+        // check runs for background panes too (no document.hidden
+        // early-return in unreadCheck) so reminders can fire.
+        assert!(s.contains("parseInt(m[1],10)"), "未读信号须带标题计数");
+        assert!(!s.contains("if(document.hidden)return;var title"), "后台账号也要检测未读");
         assert!(s.contains("#12141c"), "深色主题注入深色背景");
         assert!(s.contains("MMREADY"));
         assert!(s.contains("mmContentReady"), "就绪信号必须等真实内容");
@@ -495,6 +528,25 @@ mod tests {
         assert!(s.contains("hasAttribute('download')"), "只拦截明确下载意图");
         assert!(s.contains("64*1024*1024"), "大小上限");
         // Interception must not swallow ordinary navigation/previews.
+    }
+
+    #[test]
+    fn v0123_error_page_detection_and_reload_key() {
+        let s = account_window_script(&cfg());
+        // Conservative shape check mirrored in src/lib/pageError.ts:
+        // short text + tiny DOM + no composer/input.
+        assert!(s.contains("MMERROR"), "错误页信号");
+        assert!(s.contains("MMPAGEOK"), "恢复信号");
+        assert!(s.contains("tx.length<=200"), "错误页文本上限");
+        assert!(s.contains("els<=60"), "错误页 DOM 上限");
+        assert!(s.contains("textarea,[contenteditable=\"true\"],input"),
+            "有输入框即正常页，聊天说出错了不误触发");
+        assert!(s.contains("something went wrong"), "英文错误文案");
+        // Ctrl+R / F5 inside the account page asks host to reload;
+        // no toolbar DOM comes back with it.
+        assert!(s.contains("MMKEY:reload"), "刷新快捷键信号");
+        assert!(s.contains("k==='f5'"));
+        assert!(!s.contains("mm-toolbar"), "工具条不得恢复");
     }
 
     #[test]
