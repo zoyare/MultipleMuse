@@ -146,7 +146,11 @@ export default function FloatingApp() {
                 <span className="floating-name">
                   {row.account.name}
                   {row.running && <span className="floating-dot" aria-label={t.running} />}
-                  {unreadIds.includes(row.account.id) && <span className="unread-dot" title={t.unread} aria-label={t.unread} />}
+                  {unreadIds.includes(row.account.id) && (
+                    <span className="unread-badge" title={t.unread} aria-label={t.unread}>
+                      {(state.unreadCounts?.[row.account.id] ?? 1) > 1 ? state.unreadCounts?.[row.account.id] : ""}
+                    </span>
+                  )}
                   {row.isCurrent && <span className="badge current-badge">{t.floatingCurrent}</span>}
                   {row.isLowest && <span className="badge low-badge">{t.lowestQuota}</span>}
                 </span>
