@@ -7,6 +7,9 @@ Windows 桌面 Muse 多账号管理工具：一个窗口管理多个 Muse 账号
 
 当前版本 **v0.12.2**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
+**English summary:** MultipleMuse is a Windows desktop manager for multiple Muse accounts. Switch accounts from the left rail in a single window, each with its own isolated WebView2 profile and login session. It inherits the Windows system proxy/TUN by default, shows weekly quota in the sidebar and dashboard, saves chat-attachment downloads locally, and supports GitHub Skill import and MCP config management. Accounts are added and signed in by the user — none are preset or hardcoded. MIT licensed.
+
+
 > 设计参考了 [Cockpit Tools](https://github.com/jlcodes99/cockpit-tools)
 > 的产品形态与架构思路（仪表盘卡片、托盘、独立 profile），单窗口侧栏
 > 切换形态参考了叠号
@@ -16,6 +19,8 @@ Windows 桌面 Muse 多账号管理工具：一个窗口管理多个 Muse 账号
 ## 截图
 
 真实运行截图（示例数据，非真实账号）：
+
+![演示 GIF：真实界面截图轮播，浅色/深色主题，示例数据](docs/images/demo.gif)
 
 ![浅色主题仪表盘](docs/images/01-dashboard-light.png)
 
