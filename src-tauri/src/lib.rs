@@ -22,12 +22,14 @@ mod external;
 mod inject;
 mod layout;
 mod network;
+mod page_error;
 mod popup;
 mod proxy_guard;
 mod quota;
 mod reveal;
 mod shortcuts;
 mod store;
+mod unread_notify;
 mod update;
 
 use serde::Serialize;
@@ -105,6 +107,20 @@ struct AppData {
     /// setup timeout fallback — never a white startup flash, never
     /// a window that fails to appear.
     main_revealed: std::sync::atomic::AtomicBool,
+    /// v0.12.3: muse.ai error-page auto-retry state per account,
+    /// plus whether a scheduled reload is still pending (dedupe).
+    page_errors: Mutex<std::collections::HashMap<String, page_error::PageErrorState>>,
+    page_reload_pending: Mutex<std::collections::HashSet<String>>,
+    /// v0.12.3: new-message reminder tracker (unread counts +
+    /// per-account debounce). Counts only, never message content.
+    unread_tracker: Mutex<unread_notify::UnreadTracker>,
+    /// v0.12.3: whether the shell currently shows the account view
+    /// (frontend layout report), for "is the user looking at this
+    /// account" reminder suppression.
+    embedded_visible: std::sync::atomic::AtomicBool,
+    /// v0.12.3: system-notification id -> account id, so clicking a
+    /// new-message notification opens that account.
+    notification_targets: Mutex<std::collections::HashMap<i32, String>>,
 }
 
 /// Label of the floating quota mini window (P2-1). The frontend renders
@@ -134,6 +150,20 @@ struct AppState {
     download_dir_resolved: String,
     imported_skills: Vec<store::ImportedSkill>,
     mcp_configs: Vec<store::McpConfig>,
+    /// v0.12.3: accounts on muse.ai's error page (retrying/failed).
+    page_errors: std::collections::HashMap<String, page_error::PageErrorInfo>,
+    /// v0.12.3: unread count per account (badge-only signal = 1).
+    unread_counts: std::collections::HashMap<String, u32>,
+}
+
+/// v0.12.3: payload of the `new-message` event to main/floating.
+/// Account name + count only — message content is never read.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NewMessageAlert {
+    account_id: String,
+    account_name: String,
+    count: u32,
 }
 
 fn window_label(account_id: &str) -> String {
@@ -197,6 +227,7 @@ fn snapshot(app: &AppHandle, data: &AppData) -> AppState {
             }).collect())
         }).collect(),
         unread_ids: data.unread.lock().unwrap().iter().cloned().collect(),
+        unread_counts: data.unread_tracker.lock().unwrap().counts(),
         quota_status: data.quota_status.lock().unwrap().clone(),
         downloads: data.downloads.lock().unwrap().clone(),
         download_dir_resolved: downloads::download_dir_display(
@@ -213,6 +244,9 @@ fn snapshot(app: &AppHandle, data: &AppData) -> AppState {
             slim
         }).collect(),
         mcp_configs: store.data.mcp_configs.clone(),
+        page_errors: data.page_errors.lock().unwrap().iter()
+            .map(|(id, st)| (id.clone(), page_error::PageErrorInfo::from(st)))
+            .collect(),
     }
 }
 
@@ -303,6 +337,8 @@ fn finish_delete(app: &AppHandle, data: &AppData, id: &str, delete_profile: bool
     }
     data.store.lock().unwrap().delete_account(id)?;
     data.unread.lock().unwrap().remove(id);
+    data.unread_tracker.lock().unwrap().reset_count(id);
+    clear_page_error(data, id);
     data.reveal_gate.lock().unwrap().cancel(id);
     data.embedded_applied.lock().unwrap().remove(id);
     {
@@ -449,6 +485,26 @@ fn sync_last_open(app: &AppHandle, data: &AppData) {
 
 fn clear_unread(data: &AppData, id: &str) {
     data.unread.lock().unwrap().remove(id);
+    data.unread_tracker.lock().unwrap().reset_count(id);
+}
+
+/// v0.12.3: is the user actually looking at this account right now?
+/// Pop-out window focused, or it is the current embedded account,
+/// the shell shows the account view, and the main window is focused
+/// and visible. Anything else counts as background for reminders.
+fn is_viewing_account(app: &AppHandle, data: &AppData, id: &str) -> bool {
+    if let Some(win) = app.get_webview_window(&window_label(id)) {
+        if win.is_focused().unwrap_or(false) {
+            return true;
+        }
+    }
+    let is_current = data.current_account.lock().unwrap().as_deref() == Some(id);
+    if !is_current || !data.embedded_visible.load(std::sync::atomic::Ordering::SeqCst) {
+        return false;
+    }
+    app.get_webview_window("main")
+        .map(|w| w.is_focused().unwrap_or(false) && w.is_visible().unwrap_or(false))
+        .unwrap_or(false)
 }
 
 
@@ -1417,6 +1473,7 @@ fn hide_other_embeds(app: &AppHandle, data: &AppData, keep_id: &str) {
 
 #[tauri::command]
 fn close_account(app: AppHandle, data: State<AppData>, id: String) -> Result<AppState, String> {
+    clear_page_error(&data, &id);
     data.reveal_gate.lock().unwrap().cancel(&id);
     if let Some(win) = app.get_webview_window(&window_label(&id)) {
         win.close().map_err(|e| e.to_string())?;
@@ -1470,6 +1527,8 @@ fn set_embedded_layout(
     if visible {
         *data.embedded_bounds.lock().unwrap() = bounds;
     }
+    data.embedded_visible
+        .store(visible, std::sync::atomic::Ordering::SeqCst);
     let current = data.current_account.lock().unwrap().clone();
     let ids: Vec<String> = data.store.lock().unwrap().data.accounts.iter().map(|a| a.id.clone()).collect();
     // v0.10.2: a first-load pane stays hidden behind the skeleton
@@ -1520,6 +1579,7 @@ fn open_all_accounts(app: &AppHandle) {
 fn close_all_accounts(app: &AppHandle, data: &AppData) {
     let ids: Vec<String> = data.store.lock().unwrap().data.accounts.iter().map(|a| a.id.clone()).collect();
     for id in &ids {
+        clear_page_error(data, id);
         data.reveal_gate.lock().unwrap().cancel(id);
         if let Some(win) = app.get_webview_window(&window_label(id)) {
             let _ = win.close();
@@ -1836,7 +1896,7 @@ struct PageSignal {
 fn signal_trusted(account_id: &str, signal: &PageSignal) -> bool {
     match &signal.acct {
         Some(acct) => acct == account_id,
-        None => !signal.msg.starts_with("MMQUOTA"),
+        None => !signal.msg.starts_with("MMQUOTA") && signal.msg != "MMERROR",
     }
 }
 
@@ -2030,9 +2090,23 @@ fn handle_page_signal(
             }
             reveal_account(app, &data, account_id, reveal::RevealSignal::ContentReady);
         }
+    } else if msg == "MMERROR" {
+        if let Some(data) = app.try_state::<AppData>() {
+            on_page_error(app, &data, account_id);
+        }
+    } else if msg == "MMPAGEOK" {
+        if let Some(data) = app.try_state::<AppData>() {
+            // Normal page rendered: episode over, retries reset.
+            if data.page_errors.lock().unwrap().remove(account_id).is_some() {
+                data.page_reload_pending.lock().unwrap().remove(account_id);
+                emit_state(app, &data);
+            }
+        }
     } else if let Some(key) = msg.strip_prefix("MMKEY:") {
         if let Some(data) = app.try_state::<AppData>() {
-            if key == "palette" {
+            if key == "reload" {
+                let _ = reload_account_page(app, &data, account_id);
+            } else if key == "palette" {
                 show_main(app);
                 let _ = app.emit_to("main", "open-command-palette", ());
             } else if key == "prev" || key == "next" {
@@ -2069,23 +2143,55 @@ fn handle_page_signal(
             }
         }
     } else if let Some(flag) = msg.strip_prefix("MMUNREAD:") {
+        // v0.12.3: flag is the unread count (title "(n)"; badge-only
+        // signal = 1; 0 = none). Legacy pages sent 1/0, same parse.
         if let Some(data) = app.try_state::<AppData>() {
-            let is_current =
-                data.current_account.lock().unwrap().as_deref() == Some(account_id);
-            let focused = app
-                .get_webview_window(&window_label(account_id))
-                .map(|w| w.is_focused().unwrap_or(false))
-                .unwrap_or(is_current);
-            let mut unread = data.unread.lock().unwrap();
-            let changed = if flag == "1" && !is_current && !focused {
-                unread.insert(account_id.to_string())
-            } else if flag == "0" {
-                unread.remove(account_id)
-            } else {
-                false
+            let count: u32 = flag.trim().parse().unwrap_or(0);
+            let viewing = is_viewing_account(app, &data, account_id);
+            let (enabled, account_name) = {
+                let store = data.store.lock().unwrap();
+                (
+                    store.data.settings.new_message_notify,
+                    store.find(account_id).map(|a| a.name.clone())
+                        .unwrap_or_else(|_| account_id.to_string()),
+                )
             };
-            drop(unread);
-            if changed {
+            let remind = data.unread_tracker.lock().unwrap().observe(
+                account_id, count, store::now_ms(), enabled, viewing,
+            );
+            let changed = {
+                let mut unread = data.unread.lock().unwrap();
+                if count > 0 && !viewing {
+                    unread.insert(account_id.to_string())
+                } else if count == 0 {
+                    unread.remove(account_id)
+                } else {
+                    false
+                }
+            };
+            if remind {
+                // System notification (name + count only). The id is
+                // stable per account; the click handler registered in
+                // setup maps it back and opens the account.
+                let nid = unread_notify::notification_id(account_id);
+                data.notification_targets.lock().unwrap()
+                    .insert(nid, account_id.to_string());
+                let _ = app.notification().builder()
+                    .id(nid)
+                    .title("MultipleMuse")
+                    .body(unread_notify::notification_body(&account_name, count))
+                    .extra("accountId", account_id.to_string())
+                    .show();
+                // In-app banner (+ optional sound) in main/floating.
+                let alert = NewMessageAlert {
+                    account_id: account_id.to_string(),
+                    account_name,
+                    count,
+                };
+                let _ = app.emit_to("main", "new-message", alert.clone());
+                let _ = app.emit_to(FLOATING_LABEL, "new-message", alert);
+            }
+            if changed || remind {
                 emit_state(app, &data);
             }
         }
@@ -2239,6 +2345,128 @@ fn handle_page_signal(
             emit_state(app, &data);
         }
     }
+}
+
+
+/// Drop any error-retry state for an account (close/delete/clear).
+fn clear_page_error(data: &AppData, id: &str) {
+    data.page_errors.lock().unwrap().remove(id);
+    data.page_reload_pending.lock().unwrap().remove(id);
+}
+
+/// Reload one account page in place (same profile, login kept).
+/// Manual refresh also resets the auto-retry episode, so a page
+/// that errors again gets a fresh set of retries.
+fn reload_account_page(app: &AppHandle, data: &AppData, id: &str) -> Result<(), String> {
+    if !is_running(app, id) {
+        return Err("请先打开该账号，再刷新页面".into());
+    }
+    clear_page_error(data, id);
+    eval_account(app, id, "location.reload();")?;
+    emit_state(app, data);
+    Ok(())
+}
+
+/// v0.12.3: account page refresh button / Ctrl+R / F5.
+#[tauri::command]
+fn reload_account(app: AppHandle, data: State<AppData>, id: String) -> Result<AppState, String> {
+    reload_account_page(&app, &data, &id)?;
+    Ok(snapshot(&app, &data))
+}
+
+/// MMERROR from the injected script: schedule a backoff reload
+/// (3s/8s/20s, max 3), then give up visibly. The scheduled thread
+/// re-checks state before firing, so a manual refresh, account
+/// close, or recovery in the meantime cancels it implicitly.
+fn on_page_error(app: &AppHandle, data: &AppData, account_id: &str) {
+    let pending = data.page_reload_pending.lock().unwrap().contains(account_id);
+    let (next, action) = {
+        let mut errors = data.page_errors.lock().unwrap();
+        let (next, action) = page_error::on_error(
+            errors.get(account_id), pending, store::now_ms());
+        errors.insert(account_id.to_string(), next.clone());
+        (next, action)
+    };
+    eprintln!(
+        "[MultipleMuse] page error account={account_id} attempt={} status={}",
+        next.attempts, next.status
+    );
+    emit_state(app, data);
+    if let page_error::ErrorAction::Retry { attempt, delay_secs } = action {
+        data.page_reload_pending.lock().unwrap().insert(account_id.to_string());
+        let app = app.clone();
+        let id = account_id.to_string();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(delay_secs));
+            let Some(data) = app.try_state::<AppData>() else { return };
+            data.page_reload_pending.lock().unwrap().remove(&id);
+            // Fire only if this exact retry is still the live state
+            // (not cleared by recovery/manual refresh/close) and the
+            // account surface still exists.
+            let live = data.page_errors.lock().unwrap().get(&id)
+                .map(|st| st.status == "retrying" && st.attempts == attempt)
+                .unwrap_or(false);
+            if live && is_running(&app, &id) {
+                let _ = eval_account(&app, &id, "location.reload();");
+            }
+        });
+    }
+}
+
+/// v0.12.3: clear ALL local data (settings danger zone). Closes
+/// every account surface, deletes every profile (embedded +
+/// external), and resets the store to defaults (theme/language
+/// kept so the shell does not flip under the user). Irreversible;
+/// the frontend double-confirms. Any profile that cannot be
+/// deleted aborts before the store is touched, so records never
+/// point at half-deleted state silently — the error names it.
+#[tauri::command]
+async fn clear_all_data(app: AppHandle, data: State<'_, AppData>) -> Result<AppState, String> {
+    let ids: Vec<String> = data.store.lock().unwrap().data.accounts
+        .iter().map(|a| a.id.clone()).collect();
+    for id in &ids {
+        clear_page_error(&data, id);
+        data.reveal_gate.lock().unwrap().cancel(id);
+        if let Some(win) = app.get_webview_window(&window_label(id)) {
+            let _ = win.close();
+        }
+        if let Some(view) = app.get_webview(&embed_label(id)) {
+            let _ = view.close();
+        }
+    }
+    for _ in 0..50 {
+        if ids.iter().all(|id| !is_running(&app, id)) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    if ids.iter().any(|id| is_running(&app, id)) {
+        return Err("仍有账号窗口未关闭，未清除数据。请手动关闭后重试".into());
+    }
+    for id in &ids {
+        remove_profile_dir(&store::profile_dir(&data.data_dir, id)?)?;
+        remove_profile_dir(&store::external_profile_dir(&data.data_dir, id)?)?;
+    }
+    {
+        let mut store = data.store.lock().unwrap();
+        let theme = store.data.settings.theme.clone();
+        let language = store.data.settings.language.clone();
+        store.data = store::StoreData::default();
+        store.data.settings.theme = theme;
+        store.data.settings.language = language;
+        store.save()?;
+    }
+    data.unread.lock().unwrap().clear();
+    data.unread_tracker.lock().unwrap().clear_all();
+    data.notification_targets.lock().unwrap().clear();
+    data.quota_status.lock().unwrap().clear();
+    data.quota_suspects.lock().unwrap().clear();
+    data.page_errors.lock().unwrap().clear();
+    data.page_reload_pending.lock().unwrap().clear();
+    *data.current_account.lock().unwrap() = None;
+    *data.previous_account.lock().unwrap() = None;
+    emit_state(&app, &data);
+    Ok(snapshot(&app, &data))
 }
 
 fn percent_decode(s: &str) -> Option<String> {
@@ -3023,7 +3251,35 @@ pub fn run() {
                 poller_generations: Mutex::new(std::collections::HashMap::new()),
                 reveal_gate: Mutex::new(reveal::RevealGate::default()),
                 main_revealed: std::sync::atomic::AtomicBool::new(false),
+                page_errors: Mutex::new(std::collections::HashMap::new()),
+                page_reload_pending: Mutex::new(std::collections::HashSet::new()),
+                unread_tracker: Mutex::new(unread_notify::UnreadTracker::default()),
+                embedded_visible: std::sync::atomic::AtomicBool::new(false),
+                notification_targets: Mutex::new(std::collections::HashMap::new()),
             });
+
+            // v0.12.3: clicking a new-message system notification
+            // focuses the main window and opens that account. Other
+            // notifications (downloads, quota) have no target entry
+            // and are ignored here.
+            {
+                let handle = app.handle().clone();
+                let _ = app.notification().on_action(move |action| {
+                    if action.action_id() != "tap" {
+                        return;
+                    }
+                    let Some(nid) = action.notification().map(|n| n.id()) else { return };
+                    let target = handle.try_state::<AppData>().and_then(|data| {
+                        data.notification_targets.lock().unwrap().get(&nid).cloned()
+                    });
+                    if let Some(account_id) = target {
+                        show_main(&handle);
+                        if let Some(data) = handle.try_state::<AppData>() {
+                            let _ = open_account_dispatch(&handle, &data, &account_id);
+                        }
+                    }
+                });
+            }
 
             // Tray is a recovery path, never a startup blocker: any
             // failure here is logged and setup continues to a visible
@@ -3332,6 +3588,8 @@ pub fn run() {
             refresh_quota,
             refresh_quota_all,
             clear_auto_quotas,
+            reload_account,
+            clear_all_data,
             set_quota_manual,
             import_quota_text,
             fill_skill,
