@@ -30,6 +30,7 @@ import type { Shortcuts } from "./lib/types";
 import { clampRect, layoutChanged, shouldOpen, type Rect } from "./lib/layout";
 import { anyOverlayOpen } from "./lib/overlay";
 import { suspectDuplicateQuotaIds } from "./lib/quotaSuspect";
+import { alertText, dismissAlert, playReminderSound, upsertAlert, type NewMessageAlert } from "./lib/newMessage";
 
 
 /** MultipleMuse identity: layered-M mark (parallel accounts) + a restrained
@@ -96,11 +97,15 @@ export default function App() {
   const [page, setPage] = useState<Page>("dashboard");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  // v0.12.3: new-message reminder banners (one per account).
+  const [msgAlerts, setMsgAlerts] = useState<NewMessageAlert[]>([]);
   const [showAdd, setShowAdd] = useState(false);
   const [editing, setEditing] = useState<Account | null>(null);
   const [deleting, setDeleting] = useState<Account | null>(null);
   const [deleteProfile, setDeleteProfile] = useState(false);
   const [deletingBusy, setDeletingBusy] = useState(false);
+  const [showClearAll, setShowClearAll] = useState(false);
+  const [clearingBusy, setClearingBusy] = useState(false);
   // Every open of the delete dialog starts with the profile checkbox
   // unchecked — never carry a previous tick into a new deletion.
   const openDelete = (a: Account) => { setDeleteProfile(false); setDeleting(a); };
@@ -232,11 +237,16 @@ export default function App() {
     // account page so the embedded pane never covers dashboard/settings.
     const unShow = listen("show-account-page", () => setPage("account"));
     const unPopup = listen<string>("popup-blocked", () => setError(messages[langRef.current].popupBlocked));
+    const unMsg = listen<NewMessageAlert>("new-message", (e) => {
+      setMsgAlerts((prev) => upsertAlert(prev, e.payload));
+      if (settingsRef.current?.newMessageSound) playReminderSound();
+    });
     return () => {
       void un.then((f) => f());
       void unPalette.then((f) => f());
       void unShow.then((f) => f());
       void unPopup.then((f) => f());
+      void unMsg.then((f) => f());
     };
   }, [applyState, togglePaletteFromShortcut]);
   useEffect(() => {
@@ -331,6 +341,7 @@ export default function App() {
     skillFill: skillFor !== null,
     commandPalette: paletteOpen,
     skillImport: skillPreview !== null || skillDetail !== null || mcpPreview !== null || mcpDetail !== null,
+    clearAllData: showClearAll,
   });
   const lastLayout = useRef<{ rect: Rect; visible: boolean } | null>(null);
   useEffect(() => {
@@ -373,6 +384,26 @@ export default function App() {
       ro?.disconnect();
     };
   }, [page, currentAccountId, overlayOpen]);
+
+  // v0.12.3: Ctrl+R / F5 refreshes the current account page when
+  // the shell has focus (the injected script covers focus inside
+  // the account page / pop-out). Not registered globally, so other
+  // apps keep their Ctrl+R; typing in shell inputs is guarded.
+  useEffect(() => {
+    if (page !== "account" || !currentAccountId) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing = !!target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable);
+      if (typing) return;
+      const k = e.key.toLowerCase();
+      if (k === "f5" || ((e.ctrlKey || e.metaKey) && !e.altKey && k === "r")) {
+        e.preventDefault();
+        void run(() => api.reloadAccount(currentAccountId));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [page, currentAccountId, run]);
 
   const openGuard = useRef<{ id: string; at: number }>({ id: "", at: 0 });
   const openEmbedded = (id: string) => {
@@ -796,7 +827,11 @@ export default function App() {
             <strong>{a.name}</strong>
             {a.note && <span className="muted">{a.note}</span>}
           </div>
-          {state.unreadIds.includes(a.id) && <span className="unread-dot" title={t.unread} aria-label={t.unread} />}
+          {state.unreadIds.includes(a.id) && (
+            <span className="unread-badge" title={t.unread} aria-label={t.unread}>
+              {(state.unreadCounts?.[a.id] ?? 1) > 1 ? state.unreadCounts?.[a.id] : ""}
+            </span>
+          )}
           {low && <span className="badge low-badge">{t.lowBadge}</span>}
           <span className={running ? "badge on" : "badge"}>{running ? t.running : t.idle}</span>
         </div>
@@ -883,6 +918,8 @@ export default function App() {
               await run(() => api.refreshQuota(a.id));
               setRefreshingLocal((prev) => { const next = new Set(prev); next.delete(a.id); return next; });
             }}>{refreshing ? t.refreshingQuota : t.refreshQuota}</button>
+          <button disabled={!running} title={running ? t.refreshPageHint : t.refreshNeedsOpen}
+            onClick={() => void run(() => api.reloadAccount(a.id))}>↻ {t.refreshPage}</button>
           <button onClick={() => setQuotaFor(a)}>{t.manualQuota}</button>
           <button disabled={!running} title={running ? undefined : t.skillNeedsOpen}
             onClick={() => setSkillFor(a)}>{t.skillFill}</button>
@@ -932,6 +969,10 @@ export default function App() {
           ))}
         </nav>
         <div className="top-actions">
+          {page === "account" && currentAccountId && runningIds.includes(currentAccountId) && (
+            <button className="icon-btn" aria-label={t.refreshPage} title={t.refreshPageHint}
+              onClick={() => void run(() => api.reloadAccount(currentAccountId))}>↻</button>
+          )}
           <button className="top-cmd" onClick={() => setPaletteOpen(true)}>
             {lang === "zh" ? "命令" : "Command"} <kbd>{settings.shortcuts.palette}</kbd>
           </button>
@@ -995,7 +1036,11 @@ export default function App() {
                 <span className="side-main">
                   <span className="side-name">{a.name}
                     <span className="web-tag">{t.webTag}</span>
-                    {state.unreadIds.includes(a.id) && <span className="unread-dot" />}
+                    {state.unreadIds.includes(a.id) && (
+                      <span className="unread-badge" title={t.unread} aria-label={t.unread}>
+                        {(state.unreadCounts?.[a.id] ?? 1) > 1 ? state.unreadCounts?.[a.id] : ""}
+                      </span>
+                    )}
                   </span>
                   <span className="muted small">{t.clickOpen}</span>
                   {used != null ? (
@@ -1023,6 +1068,29 @@ export default function App() {
           <div className="error" role="alert">{t.shortcutConflict}{state.shortcutErrors.join("、")}</div>
         )}
         {notice && <div className="notice">{notice}</div>}
+        {msgAlerts.map((alert) => (
+          <div key={alert.accountId} className="msg-banner" role="alert">
+            <span>🔔 {alertText(alert, { one: t.newMessageOne, many: t.newMessageMany })}</span>
+            <button onClick={() => { setMsgAlerts((prev) => dismissAlert(prev, alert.accountId)); openEmbedded(alert.accountId); }}>
+              {t.viewAccount}
+            </button>
+            <button onClick={() => setMsgAlerts((prev) => dismissAlert(prev, alert.accountId))}>
+              {t.dismiss}
+            </button>
+          </div>
+        ))}
+        {Object.entries(state.pageErrors ?? {}).map(([id, info]) => {
+          const acct = accounts.find((a) => a.id === id);
+          if (!acct) return null;
+          return (
+            <div key={id} className="error error-banner" role="alert">
+              ⚠ {acct.name}：{info.status === "failed" ? t.pageErrorFailed
+                : `${t.pageErrorRetrying}（${t.pageErrorAttempt.replace("{n}", String(info.attempt))}/3）`}
+              {" "}
+              <button onClick={() => void run(() => api.reloadAccount(id))}>↻ {t.refreshPage}</button>
+            </div>
+          );
+        })}
         {page === "group" && (
           <div className="group-view">
             <div className="group-head">
@@ -1296,6 +1364,15 @@ export default function App() {
               <input type="checkbox" checked={settings.lowQuotaNotify} onChange={(e) => void commitSettings({ lowQuotaNotify: e.target.checked })} />
               {t.lowQuotaNotify}
             </label>
+            <label className="check">
+              <input type="checkbox" checked={settings.newMessageNotify} onChange={(e) => void commitSettings({ newMessageNotify: e.target.checked })} />
+              {t.newMessageNotify}
+            </label>
+            <label className="check">
+              <input type="checkbox" checked={settings.newMessageSound} disabled={!settings.newMessageNotify} onChange={(e) => void commitSettings({ newMessageSound: e.target.checked })} />
+              {t.newMessageSound}
+            </label>
+            <p className="muted small">{t.newMessageHint}</p>
             <label className="check">
               <input type="checkbox" checked={settings.quotaRefreshEnabled} onChange={(e) => void commitSettings({ quotaRefreshEnabled: e.target.checked })} />
               {t.quotaRefresh}
@@ -1671,6 +1748,12 @@ export default function App() {
                 }}>{t.importBackup}</button>
             </div>
 
+            <h3>{t.dangerZone}</h3>
+            <p className="muted small">{t.clearAllDataHint}</p>
+            <div className="row">
+              <button className="danger" onClick={() => setShowClearAll(true)}>{t.clearAllData}</button>
+            </div>
+
             <h3>{t.update}</h3>
             <label className="check">
               <input type="checkbox" checked={settings.updateCheck} onChange={(e) => void commitSettings({ updateCheck: e.target.checked })} />
@@ -1945,6 +2028,26 @@ export default function App() {
         </Dialog>
         );
       })()}
+      {showClearAll && (
+        <Dialog label={t.clearAllDataConfirmTitle} error={error}
+          onClose={() => { if (!clearingBusy) setShowClearAll(false); }}>
+          <h3>{t.clearAllDataConfirmTitle}</h3>
+          <p className="muted small">{t.clearAllDataConfirmBody}</p>
+          <div className="row">
+            <button disabled={clearingBusy} onClick={() => setShowClearAll(false)}>{t.cancel}</button>
+            <button className="danger-solid" disabled={clearingBusy}
+              onClick={async () => {
+                if (clearingBusy) return;
+                setClearingBusy(true);
+                const ok = await run(() => api.clearAllData());
+                setClearingBusy(false);
+                if (ok) { setShowClearAll(false); setPage("dashboard"); }
+              }}>
+              {clearingBusy ? t.clearingAllData : t.clearAllDataConfirmBtn}
+            </button>
+          </div>
+        </Dialog>
+      )}
     </div>
   );
 }
