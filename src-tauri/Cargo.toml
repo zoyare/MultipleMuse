@@ -1,6 +1,6 @@
 [package]
 name = "multiple-muse"
-version = "0.12.2"
+version = "0.12.3"
 edition = "2021"
 description = "MultipleMuse - Windows desktop multi-account manager for Muse"
 license = "MIT"
