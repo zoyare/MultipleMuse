@@ -212,6 +212,13 @@ pub struct Settings {
     /// Empty = system Downloads folder.
     #[serde(default)]
     pub download_dir: String,
+    /// New-message reminders for background accounts (v0.12.3).
+    /// Default on; only account name + unread count, never content.
+    #[serde(default = "default_true")]
+    pub new_message_notify: bool,
+    /// Reminder sound in the main window (v0.12.3). Default off.
+    #[serde(default)]
+    pub new_message_sound: bool,
 }
 fn default_refresh_minutes() -> u64 { 60 }
 fn default_opacity() -> f64 { 1.0 }
@@ -240,6 +247,7 @@ impl Default for Settings {
             floating_window: false, floating_collapsed: false, floating_x: None, floating_y: None, update_check: false, update_repo: String::new(),
             floating_opacity: default_opacity(), restore_session: true, toolbar_enabled: false,
             shortcuts: Shortcuts::default(), quota_refresh_enabled: true, quota_refresh_minutes: default_refresh_minutes(), download_dir: String::new(),
+            new_message_notify: true, new_message_sound: false,
         }
     }
 }
