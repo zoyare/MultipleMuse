@@ -444,3 +444,10 @@ main:has(> .group-view) > .error, main:has(> .group-view) > .notice { flex:none;
 }
 .warn-chip { color: #b3261e; border-color: rgba(179,38,30,.45); margin-left: 6px; }
 .download-detail { display:block; word-break:break-all; }
+
+/* v0.12.3 new-message reminders */
+.unread-badge { min-width:10px; height:16px; padding:0 4px; flex:none; border-radius:999px; background:#ef4444; color:#fff; font-size:11px; font-weight:700; line-height:16px; text-align:center; display:inline-block; box-shadow:0 0 0 3px color-mix(in srgb,var(--bad,#ef4444) 20%,transparent); animation:mm-unread-pulse 1.6s ease-in-out infinite; }
+@keyframes mm-unread-pulse { 0%,100% { transform:scale(1); } 50% { transform:scale(1.18); } }
+.msg-banner { display:flex; gap:10px; flex-wrap:wrap; align-items:center; border-radius:var(--radius,12px); padding:12px 16px; margin-bottom:12px; background:color-mix(in srgb,var(--accent,#7c5cff) 12%,var(--panel,#fff)); color:var(--text,inherit); border:1px solid color-mix(in srgb,var(--accent,#7c5cff) 45%,transparent); }
+.msg-banner span { flex:1; font-weight:600; }
+@media (prefers-reduced-motion: reduce) { .unread-badge { animation:none; } }
