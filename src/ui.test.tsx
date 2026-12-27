@@ -77,7 +77,7 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
     settings: {
       theme: "light", language: "zh", closeToTray: true, quotaAutoRead: true,
       skills: [], groups: ["指挥", "执行"], lowQuotaThreshold: 20,
-      lowQuotaNotify: true, externalBrowser: "edge", autostart: false,
+      lowQuotaNotify: true, newMessageNotify: true, newMessageSound: false, externalBrowser: "edge", autostart: false,
       floatingWindow: false, floatingCollapsed: false, floatingX: null, floatingY: null, updateCheck: false, updateRepo: "", floatingOpacity: 1, restoreSession: true, shortcuts: { switchModifier: "ctrl", previous: "ctrl+`", palette: "ctrl+k", floating: "ctrl+shift+m" }, quotaRefreshEnabled: true, quotaRefreshMinutes: 60, downloadDir: "",
     },
     revision: 1,
@@ -389,6 +389,22 @@ describe("v0.12 dialog errors / load failure / quota validation / search", () =>
     expect(alert.getAttribute("role")).toBe("alert");
     expect(screen.getByRole("button", { name: "重试" })).toBeTruthy();
     expect(document.querySelector(".skill-preview")).toBeNull();
+  });
+
+  it("new-message reminder settings render and toggle persists (v0.12.3)", async () => {
+    render(<App />);
+    await screen.findAllByText("Alpha");
+    fireEvent.click(screen.getAllByRole("button", { name: "设置" })[0]);
+    const notify = await screen.findByLabelText(/新消息提醒/);
+    const sound = screen.getByLabelText(/提醒提示音/);
+    expect((notify as HTMLInputElement).checked).toBe(true);
+    expect((sound as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText(/不读取消息内容/)).toBeTruthy();
+    fireEvent.click(notify);
+    await waitFor(() => expect(
+      backend.calls.filter(([cmd]) => cmd === "update_settings")).toHaveLength(1));
+    const call = backend.calls.find(([cmd]) => cmd === "update_settings");
+    expect((call?.[1] as { settings: { newMessageNotify: boolean } }).settings.newMessageNotify).toBe(false);
   });
 
   it("floating shows remaining label and suspect reason", async () => {
